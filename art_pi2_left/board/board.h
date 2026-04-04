@@ -83,6 +83,11 @@ extern "C"
 #define BSP_UART4_RX_PIN       "PD1"
 #endif
 
+#ifdef BSP_USING_UART7
+#define BSP_UART7_TX_PIN       "PM9"
+#define BSP_UART7_RX_PIN       "PM8"
+#endif
+
 
 void SystemClock_Config(void);
 void SystemClock_ReConfig(uint8_t mode);

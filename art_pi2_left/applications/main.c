@@ -15,6 +15,9 @@
  *          │  bat_adc线程:   ADC采集锂电池电压(PC2分压)           │
  *          │  tcp_cli线程:   通过WiFi将传感器+电池数据JSON发送到PC  │
  *          │                 (由MSH命令 tcp_start/tcp_stop 控制)   │
+ *          │  BLE线程(自动):  NimBLE外设广播"ART-Pi2-IMU-L"       │
+ *          │                 Notify发送145字节IMU数据(10Hz)        │
+ *          │                 接收文本"SAY:xxx"触发VTX316语音播报   │
  *          └─────────────────────────────────────────────────────┘
  *
  *          硬件连接:

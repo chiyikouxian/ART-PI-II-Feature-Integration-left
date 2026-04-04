@@ -213,6 +213,78 @@ void vtx316_tcp_recv_handler(const char *data, int len)
 /**
  * @brief  VTX316线程入口函数
  */
+/* ========== 调试模式: Console镜像输出到UART1 ========== */
+/* 调试完成后将 CONSOLE_MIRROR_DEBUG 改为 0 即可恢复VTX316语音功能 */
+#define CONSOLE_MIRROR_DEBUG  0
+
+#if CONSOLE_MIRROR_DEBUG
+
+#include <stdarg.h>
+
+static rt_device_t mirror_uart = RT_NULL;
+
+/**
+ * @brief  重写rt_kprintf (原函数为rt_weak)
+ *         在原有console输出的基础上，同时镜像到uart1
+ */
+int rt_kprintf(const char *fmt, ...)
+{
+    va_list args;
+    rt_size_t length = 0;
+    static char mirror_log_buf[256];
+
+    va_start(args, fmt);
+    length = rt_vsnprintf(mirror_log_buf, sizeof(mirror_log_buf) - 1, fmt, args);
+    if (length > sizeof(mirror_log_buf) - 1)
+        length = sizeof(mirror_log_buf) - 1;
+    va_end(args);
+
+    /* 原始console输出 */
+    rt_device_t console = rt_console_get_device();
+    if (console != RT_NULL)
+        rt_device_write(console, 0, mirror_log_buf, length);
+
+    /* 镜像到uart1 */
+    if (mirror_uart != RT_NULL)
+        rt_device_write(mirror_uart, 0, mirror_log_buf, length);
+
+    return length;
+}
+
+void vtx316_thread_entry(void *parameter)
+{
+    struct serial_configure config = RT_SERIAL_CONFIG_DEFAULT;
+
+    rt_kprintf("[MIRROR] Console mirror mode (UART1)\n");
+
+    /* 查找串口设备 */
+    mirror_uart = rt_device_find(VTX316_UART_NAME);
+    if (mirror_uart == RT_NULL)
+    {
+        rt_kprintf("[MIRROR] ERROR: %s not found!\n", VTX316_UART_NAME);
+        return;
+    }
+
+    /* 配置串口参数: 115200bps, 8N1 */
+    config.baud_rate = VTX316_UART_BAUDRATE;
+    config.data_bits = DATA_BITS_8;
+    config.stop_bits = STOP_BITS_1;
+    config.parity    = PARITY_NONE;
+    rt_device_control(mirror_uart, RT_DEVICE_CTRL_CONFIG, &config);
+
+    /* 以写模式打开串口 */
+    if (rt_device_open(mirror_uart, RT_DEVICE_OFLAG_WRONLY) != RT_EOK)
+    {
+        rt_kprintf("[MIRROR] ERROR: Failed to open %s\n", VTX316_UART_NAME);
+        mirror_uart = RT_NULL;
+        return;
+    }
+
+    rt_kprintf("[MIRROR] %s opened, console output mirrored\n", VTX316_UART_NAME);
+}
+
+#else /* !CONSOLE_MIRROR_DEBUG */
+
 void vtx316_thread_entry(void *parameter)
 {
     struct serial_configure config = RT_SERIAL_CONFIG_DEFAULT;
@@ -260,6 +332,8 @@ void vtx316_thread_entry(void *parameter)
     /* 线程初始化完成后退出 */
     rt_kprintf("[VTX316] Init complete, thread exit\n");
 }
+
+#endif /* CONSOLE_MIRROR_DEBUG */
 
 /* MSH命令: vtx316_say <text> */
 static void vtx316_say(int argc, char **argv)

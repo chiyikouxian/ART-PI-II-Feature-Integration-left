@@ -30,6 +30,7 @@ static mpu_sensor_data_t mpu_data_i2c2[MPU6050_I2C2_COUNT];
 #define DATA_LOG_HAND_TYPE  "left"
 
 static volatile rt_bool_t data_log_enabled = RT_FALSE;
+static volatile rt_bool_t data_test_enabled = RT_FALSE;
 static rt_uint32_t data_log_start_tick = 0;
 
 /* ========== TCA9548A通道选择 ========== */
@@ -447,8 +448,7 @@ void mpu6050_thread_entry(void *parameter)
 
     if (i2c1_active_count == 0 && i2c2_active_count == 0)
     {
-        rt_kprintf("\n[SENSOR] No sensors found! Thread exiting...\n");
-        return;
+        rt_kprintf("\n[SENSOR] No sensors found! Use 'data_test' for zero-data output.\n");
     }
 
     rt_kprintf("\nWaiting for sensors to stabilize...\n");
@@ -560,6 +560,22 @@ void mpu6050_thread_entry(void *parameter)
             }
         }
 
+        /* 测试模式输出: 所有传感器数据为0，时间戳和手型不变 */
+        if (data_test_enabled)
+        {
+            rt_uint32_t ts_ms = (rt_tick_get() - data_log_start_tick) * 1000 / RT_TICK_PER_SECOND;
+            rt_kprintf("[DATA]%u,%s", ts_ms, DATA_LOG_HAND_TYPE);
+
+            /* 10个通道 x 6轴全0 */
+            for (int i = 0; i < 10; i++)
+            {
+                rt_kprintf(",0,0,0,0,0,0");
+            }
+
+            /* dorsal 9轴全0 */
+            rt_kprintf(",0,0,0,0,0,0,0,0,0\n");
+        }
+
         /* 补偿延迟以维持10Hz采样率 */
         rt_uint32_t elapsed = rt_tick_get() - start_tick;
         if (elapsed < sample_interval)
@@ -639,6 +655,7 @@ static int data_start(int argc, char **argv)
 {
     data_log_start_tick = rt_tick_get();
     data_log_print_header();
+    data_test_enabled = RT_FALSE;
     data_log_enabled = RT_TRUE;
     rt_kprintf("[DATA_LOG] Started (%s hand, 50Hz)\n", DATA_LOG_HAND_TYPE);
     return 0;
@@ -648,7 +665,19 @@ MSH_CMD_EXPORT(data_start, Start serial data logging);
 static int data_stop(int argc, char **argv)
 {
     data_log_enabled = RT_FALSE;
+    data_test_enabled = RT_FALSE;
     rt_kprintf("[DATA_LOG] Stopped\n");
     return 0;
 }
 MSH_CMD_EXPORT(data_stop, Stop serial data logging);
+
+static int data_test(int argc, char **argv)
+{
+    data_log_start_tick = rt_tick_get();
+    data_log_print_header();
+    data_log_enabled = RT_FALSE;
+    data_test_enabled = RT_TRUE;
+    rt_kprintf("[DATA_LOG] Test mode started (%s hand, 50Hz, all zeros)\n", DATA_LOG_HAND_TYPE);
+    return 0;
+}
+MSH_CMD_EXPORT(data_test, Start serial data logging with all zero sensor data);

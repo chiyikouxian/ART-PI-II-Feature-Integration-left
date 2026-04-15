@@ -36,7 +36,7 @@
 
 ### MCU规格
 
-- **芯片**: STM32H750XBHX (STM32H7RS系列, ARM Cortex-M7)
+- **芯片**: STM32H7S7L8Hx (STM32H7RS系列, ARM Cortex-M7)
 - **主频**: 480 MHz
 - **RAM**: 456 KB (AXI SRAM)
 - **Flash**: 外部XSPI2 Flash (131 MB+)
@@ -74,12 +74,14 @@ WiFi                      → 板载CYW43438模块
 ```
 main()
   ├─ Thread: iic_drv   [优先级20, 栈2KB]  → I2C/OLED初始化 (一次性)
-  ├─ Thread: uart_oled  [优先级18, 栈2KB]  → UART接收 + OLED滚动显示
+  ├─ Thread: vtx316     [优先级20, 栈2KB]  → VTX316语音合成初始化 (一次性, 仅左手端)
   ├─ Thread: mpu6050    [优先级16, 栈4KB]  → 10Hz 11路IMU数据采集
   ├─ Thread: bat_adc    [优先级22, 栈1KB]  → 1Hz 电池电压ADC采样
-  ├─ Thread: tcp_cli    [优先级22, 栈4KB]  → WiFi TCP JSON数据上传
+  ├─ Thread: tcp_cli    [优先级22, 栈4KB]  → WiFi TCP JSON数据上传 (MSH命令动态启停)
   └─ Main Loop: LED心跳 (500ms)
 ```
+
+> 注: 右手端 (`art_pi2_right`) 额外创建 `uart_oled` 线程 [优先级18, 栈2KB] 用于UART接收+OLED滚动显示，不包含 `vtx316` 线程。
 
 ### 核心功能
 
@@ -248,7 +250,7 @@ art_pi2_wifi_project/
 #### 环境要求
 
 - **IDE**: Keil MDK v5 (ARM Compiler V6.22)
-- **开发板**: ART-Pi2 (STM32H7S7L8H6H)
+- **开发板**: ART-Pi2 (STM32H7S7L8Hx)
 - **RTOS**: RT-Thread v5.1.0
 
 #### 编译步骤
@@ -294,5 +296,4 @@ python run.py
 1. 确保使用 `pkgs --update` 完成 WiFi驱动软件包下载
 2. 编译优化等级可调至 `-O2`/`-O3` 提高WiFi吞吐量
 3. I2C2总线操作必须先获取互斥锁
-4. 右手端 `main.c` 中存在对VTX316的引用但缺少对应模块，需注意编译兼容性
-5. Web端Three.js模型文件上传限制64MB
+4. Web端Three.js模型文件上传限制64MB

@@ -67,7 +67,7 @@
 typedef struct {
     short ax, ay, az;       /* 加速度计原始值 */
     short gx, gy, gz;       /* 陀螺仪原始值 */
-    short mx, my, mz;       /* 磁力计原始值 (仅ch10 ICM-20948有效) */
+    short mx, my, mz;       /* 磁力计原始值 (仅ch10有效) */
     rt_bool_t valid;        /* 传感器是否检测到 */
     rt_bool_t has_mag;      /* 是否有磁力计 */
 } mpu_channel_data_t;

@@ -34,7 +34,7 @@
 #define XFYUN_APP_ID            "c050bb08"
 /* STT URL: Point to PC proxy server running tools/xfyun_proxy.py
  * Change the IP to your PC's LAN IP address */
-#define XFYUN_STT_URL           "http://192.168.217.92:8080/stt"
+#define XFYUN_STT_URL           "http://192.168.157.217:8080/stt"
 #define XFYUN_TTS_URL           "http://api.xfyun.cn/v1/service/v1/tts"
 
 /* Aliyun Config */

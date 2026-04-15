@@ -7,14 +7,15 @@
  *
  *          系统架构 (多线程):
  *          ┌─────────────────────────────────────────────────────┐
- *          │  main线程: LED心跳闪烁 + 创建以下子线程               │
+ *          │  main线程: LED心跳闪烁 + 创建以下子线程             │
  *          ├─────────────────────────────────────────────────────┤
- *          │  iic_drv线程:   初始化I2C总线、TCA9548A、OLED显示     │
- *          │  uart_oled线程: 接收UART1数据并显示到OLED屏幕         │
- *          │  mpu6050线程:   10Hz周期采集11路IMU传感器数据          │
- *          │  bat_adc线程:   ADC采集锂电池电压(PC2分压)           │
- *          │  tcp_cli线程:   通过WiFi将传感器数据JSON发送到PC端     │
- *          │                 (由MSH命令 tcp_start/tcp_stop 控制)   │
+ *          │  iic_drv线程:    初始化I2C总线、TCA9548A、OLED显示  │
+ *          │  uart_oled线程:  OLED单区显示                       │
+ *          │                  显示I2S语音转文字结果              │
+ *          │  mpu6050线程:    10Hz周期采集11路IMU传感器数据      │
+ *          │  bat_adc线程:    ADC采集锂电池电压(PC2分压)         │
+ *          │  autostart线程:  上电自启动(一次性):                │
+ *          │                  WiFi连接 → TCP客户端 → 语音助手    │
  *          └─────────────────────────────────────────────────────┘
  *
  *          硬件连接:
@@ -41,14 +42,22 @@
 #include "../UART/uart_oled_thread.h"
 #include "../mpu6050/mpu6050_thread.h"
 #include "adc_battery.h"
+#include "tcp_client.h"
 #include "voice_assistant.h"
+#include <wlan_mgnt.h>
 
 /* LED心跳指示灯引脚: PO5 */
 #define LED_PIN GET_PIN(O, 5)
 
 /* WiFi接入点配置 (通过MSH命令 wifi join 使用) */
-#define WIFI_SSID "baohan"
-#define WIFI_PASSWORD "88888887"
+#define WIFI_SSID "suwen"
+#define WIFI_PASSWORD "20060119"
+
+/* 自启动线程配置 */
+#define AUTOSTART_THREAD_STACK_SIZE   4096
+#define AUTOSTART_THREAD_PRIORITY     25
+#define AUTOSTART_WIFI_TIMEOUT_MS     15000   /* WiFi连接超时15秒 */
+#define AUTOSTART_WIFI_RETRY_MAX      3       /* WiFi最大重试次数 */
 
 /* IIC/OLED线程: 负责I2C总线初始化、TCA9548A探测、OLED显示初始化 */
 static struct rt_thread iic_thread;
@@ -67,10 +76,100 @@ static struct rt_thread battery_thread;
 static rt_uint8_t battery_thread_stack[BATTERY_THREAD_STACK_SIZE];
 
 /**
+ * @brief   自启动线程: WiFi连接 → TCP客户端 → 语音助手(I2S)
+ * @details 上电后自动依次执行:
+ *          1. 等待WiFi驱动就绪 (5秒)
+ *          2. 连接WiFi (SSID/密码定义在宏中, 最多重试3次)
+ *          3. 等待网络协议栈就绪 (获取IP地址)
+ *          4. 启动TCP客户端 (连接到PC端服务器)
+ *          5. 初始化并启动语音助手 (含I2S驱动初始化)
+ *          完成后线程自动退出。各模块仍可通过MSH命令手动控制。
+ */
+static void autostart_thread_entry(void *parameter)
+{
+    rt_err_t ret;
+    int retry;
+
+    rt_kprintf("[Autostart] Starting auto-initialization sequence...\n");
+
+    /* ===== 第1步: 等待WiFi驱动就绪 ===== */
+    rt_kprintf("[Autostart] Waiting for WiFi driver...\n");
+    rt_thread_mdelay(5000);
+
+    /* ===== 第2步: 连接WiFi ===== */
+    for (retry = 0; retry < AUTOSTART_WIFI_RETRY_MAX; retry++)
+    {
+        if (rt_wlan_is_connected())
+        {
+            rt_kprintf("[Autostart] WiFi already connected\n");
+            break;
+        }
+
+        rt_kprintf("[Autostart] Connecting WiFi: %s (attempt %d/%d)\n",
+                   WIFI_SSID, retry + 1, AUTOSTART_WIFI_RETRY_MAX);
+
+        ret = rt_wlan_connect(WIFI_SSID, WIFI_PASSWORD);
+        if (ret == RT_EOK)
+        {
+            rt_kprintf("[Autostart] WiFi connect request sent\n");
+            break;
+        }
+
+        rt_kprintf("[Autostart] WiFi connect failed (err=%d), retrying...\n", ret);
+        rt_thread_mdelay(3000);
+    }
+
+    /* ===== 第3步: 等待网络就绪 (获取IP) ===== */
+    {
+        rt_uint32_t waited = 0;
+        rt_kprintf("[Autostart] Waiting for network ready...\n");
+        while (!rt_wlan_is_ready() && waited < AUTOSTART_WIFI_TIMEOUT_MS)
+        {
+            rt_thread_mdelay(500);
+            waited += 500;
+        }
+
+        if (rt_wlan_is_ready())
+        {
+            rt_kprintf("[Autostart] Network ready (IP obtained)\n");
+        }
+        else
+        {
+            rt_kprintf("[Autostart] WARNING: Network not ready after %dms, continuing anyway...\n",
+                       AUTOSTART_WIFI_TIMEOUT_MS);
+        }
+    }
+
+    /* ===== 第4步: 启动TCP客户端 ===== */
+    rt_kprintf("[Autostart] Starting TCP client...\n");
+    {
+        char *argv[] = {"tcp_start"};
+        tcp_client_start(1, argv);
+    }
+
+    /* 等待TCP连接建立 */
+    rt_thread_mdelay(2000);
+
+    /* ===== 第5步: 初始化并启动语音助手 ===== */
+    rt_kprintf("[Autostart] Initializing voice assistant...\n");
+    ret = voice_assistant_init();
+    if (ret == RT_EOK)
+    {
+        rt_kprintf("[Autostart] Voice assistant initialized, starting...\n");
+        voice_assistant_start();
+    }
+    else
+    {
+        rt_kprintf("[Autostart] Voice assistant init failed (err=%d)\n", ret);
+    }
+
+    rt_kprintf("[Autostart] Auto-initialization complete\n");
+}
+
+/**
  * @brief   应用程序主入口
- * @details 初始化LED引脚，依次创建IIC、UART/OLED、MPU6050、电池ADC四个工作线程，
+ * @details 初始化LED引脚，创建各工作线程及自启动线程，
  *          随后进入LED心跳闪烁循环 (500ms亮/500ms灭)。
- *          TCP客户端线程不在此创建，而是通过MSH命令动态启停。
  * @return  RT_EOK (正常情况下不会返回)
  */
 int main(void)
@@ -164,12 +263,24 @@ int main(void)
         rt_kprintf("[Main] Failed to create Battery ADC thread\n");
     }
 
-    /* TCP客户端线程通过MSH命令 tcp_start/tcp_stop 动态控制启停，
-     * 不在此处创建。使用方法:
-     *   msh> wifi join <SSID> <password>    -- 先连接WiFi
-     *   msh> tcp_start [ip] [port]          -- 启动TCP发送
-     *   msh> tcp_stop                       -- 停止TCP发送
-     */
+    /* --- 线程5: 自启动 (WiFi → TCP → 语音助手, 一次性任务) --- */
+    {
+        rt_thread_t autostart = rt_thread_create("autostart",
+                                                  autostart_thread_entry,
+                                                  RT_NULL,
+                                                  AUTOSTART_THREAD_STACK_SIZE,
+                                                  AUTOSTART_THREAD_PRIORITY,
+                                                  10);
+        if (autostart != RT_NULL)
+        {
+            rt_thread_startup(autostart);
+            rt_kprintf("[Main] Autostart thread created\n");
+        }
+        else
+        {
+            rt_kprintf("[Main] Failed to create autostart thread\n");
+        }
+    }
 
     /* 主线程进入LED心跳闪烁循环，表示系统正常运行 */
     while(count++)

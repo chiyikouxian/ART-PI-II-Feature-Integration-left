@@ -13,6 +13,7 @@
 #include "nimble_hci_adapter.h"
 #include "imu_ble_service.h"
 #include "imu_notify_thread.h"
+#include "tcp_client.h"
 
 #include "nimble/nimble_port.h"
 #include "host/ble_hs.h"
@@ -38,6 +39,87 @@ extern void ble_hs_thread_startup(void);
 static uint8_t _adv_addr_type;
 
 static int _gap_event(struct ble_gap_event *event, void *arg);
+
+static int _normalize_ble_text_payload(const char *data, int len, char *out, int out_size)
+{
+    const char *start = data;
+    int text_len = len;
+    int copy_len;
+
+    if (data == RT_NULL || out == RT_NULL || out_size <= 1 || len <= 0)
+        return 0;
+
+    if (text_len >= 3 &&
+        (start[0] == 'S' || start[0] == 's') &&
+        (start[1] == 'A' || start[1] == 'a') &&
+        (start[2] == 'Y' || start[2] == 'y'))
+    {
+        start += 3;
+        text_len -= 3;
+
+        while (text_len > 0)
+        {
+            if (*start == ':' || *start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+            {
+                start++;
+                text_len--;
+                continue;
+            }
+
+            if (text_len >= 3 &&
+                (rt_uint8_t)start[0] == 0xEF &&
+                (rt_uint8_t)start[1] == 0xBC &&
+                (rt_uint8_t)start[2] == 0x9A)
+            {
+                start += 3;
+                text_len -= 3;
+                continue;
+            }
+
+            if (text_len >= 2 &&
+                (rt_uint8_t)start[0] == 0xA3 &&
+                (rt_uint8_t)start[1] == 0xBA)
+            {
+                start += 2;
+                text_len -= 2;
+                continue;
+            }
+
+            break;
+        }
+    }
+
+    while (text_len > 0 &&
+           (start[text_len - 1] == ' ' || start[text_len - 1] == '\t' ||
+            start[text_len - 1] == '\r' || start[text_len - 1] == '\n'))
+    {
+        text_len--;
+    }
+
+    if (text_len <= 0)
+        return 0;
+
+    copy_len = text_len;
+    if (copy_len > out_size - 1)
+        copy_len = out_size - 1;
+
+    rt_memcpy(out, start, copy_len);
+    out[copy_len] = '\0';
+    return copy_len;
+}
+
+static void _ble_text_recv_handler(const char *data, int len)
+{
+    char normalized_text[257];
+    int normalized_len = _normalize_ble_text_payload(data, len, normalized_text, sizeof(normalized_text));
+
+    if (normalized_len <= 0)
+        return;
+
+    LOG_I("BLE text normalized[%d]: %s", normalized_len, normalized_text);
+    vtx316_speak_wait(normalized_text);
+    tcp_set_translated_text(normalized_text, normalized_len);
+}
 
 /* ── Start / restart BLE advertising ─────────────────────────────────────── */
 static void _start_advertising(void)
@@ -187,7 +269,7 @@ static int _ble_app_init(void)
     }
 
     /* 6. Register VTX316 as text receive callback (SAY:text → speech) */
-    imu_ble_text_set_callback(vtx316_tcp_recv_handler);
+    imu_ble_text_set_callback(_ble_text_recv_handler);
 
     /* 7. Start NimBLE host thread */
     ble_hs_thread_startup();

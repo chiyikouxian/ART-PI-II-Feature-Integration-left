@@ -50,6 +50,93 @@ static tcp_recv_callback_t recv_callback = RT_NULL;
 
 /* 当前连接的socket (供 tcp_send_data 使用) */
 static int current_sock = -1;
+/* Cache the latest BLE-received translated text until it is uploaded once. */
+static char translated_text_buf[257];
+static volatile rt_bool_t translated_text_pending = RT_FALSE;
+static volatile rt_uint32_t translated_text_seq = 0;
+static rt_uint32_t translated_text_frame_seq = 0;
+
+static void translated_text_clear_if_seq(rt_uint32_t seq)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (translated_text_pending && translated_text_seq == seq)
+    {
+        translated_text_buf[0] = '\0';
+        translated_text_pending = RT_FALSE;
+    }
+    rt_hw_interrupt_enable(level);
+}
+
+static int append_json_escaped_string(char *p, int remain, const char *src)
+{
+    int total = 0;
+
+    if (remain <= 0)
+        return 0;
+
+    if (remain > 1)
+    {
+        *p++ = '"';
+        remain--;
+        total++;
+    }
+
+    while (*src != '\0' && remain > 1)
+    {
+        unsigned char ch = (unsigned char)*src++;
+
+        if (ch == '"' || ch == '\\')
+        {
+            if (remain <= 2)
+                break;
+            *p++ = '\\';
+            *p++ = (char)ch;
+            remain -= 2;
+            total += 2;
+        }
+        else if (ch == '\r')
+        {
+            if (remain <= 2)
+                break;
+            *p++ = '\\';
+            *p++ = 'r';
+            remain -= 2;
+            total += 2;
+        }
+        else if (ch == '\n')
+        {
+            if (remain <= 2)
+                break;
+            *p++ = '\\';
+            *p++ = 'n';
+            remain -= 2;
+            total += 2;
+        }
+        else if (ch == '\t')
+        {
+            if (remain <= 2)
+                break;
+            *p++ = '\\';
+            *p++ = 't';
+            remain -= 2;
+            total += 2;
+        }
+        else if (ch >= 0x20)
+        {
+            *p++ = (char)ch;
+            remain--;
+            total++;
+        }
+    }
+
+    if (remain > 1)
+    {
+        *p++ = '"';
+        total++;
+    }
+
+    return total;
+}
 
 /**
  * @brief  追加一个 6-DOF 通道 JSON (ch0~ch9)
@@ -162,6 +249,23 @@ static int build_json_data(char *buf, int size, rt_uint32_t count)
     int total = 0;
     int n;
 
+    char translated_text[sizeof(translated_text_buf)];
+    rt_bool_t has_translated_text = RT_FALSE;
+
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (translated_text_pending && translated_text_buf[0] != '\0')
+    {
+        rt_strncpy(translated_text, translated_text_buf, sizeof(translated_text) - 1);
+        translated_text[sizeof(translated_text) - 1] = '\0';
+        has_translated_text = RT_TRUE;
+        translated_text_frame_seq = translated_text_seq;
+    }
+    else
+    {
+        translated_text_frame_seq = 0;
+    }
+    rt_hw_interrupt_enable(level);
+
     /* {"device":"left","id":N, */
     n = rt_snprintf(p, remain, "{\"device\":\"left\",\"id\":%u,", count);
     total += n; p += n; remain -= n;
@@ -175,6 +279,16 @@ static int build_json_data(char *buf, int size, rt_uint32_t count)
     n = rt_snprintf(p, remain, "\"battery\":{\"voltage_mv\":%u,\"percentage\":%u}",
                     battery_get_voltage(), battery_get_percentage());
     total += n; p += n; remain -= n;
+
+    if (has_translated_text)
+    {
+        *p = ','; p++; total++; remain--;
+        n = rt_snprintf(p, remain, "\"translated_text\":");
+        total += n; p += n; remain -= n;
+
+        n = append_json_escaped_string(p, remain, translated_text);
+        total += n; p += n; remain -= n;
+    }
 
     /* }\n */
     *p++ = '}';
@@ -257,6 +371,11 @@ static void tcp_client_thread_entry(void *parameter)
             {
                 LOG_W("Send failed, reconnecting...");
                 break;
+            }
+
+            if (ret == len && translated_text_frame_seq != 0)
+            {
+                translated_text_clear_if_seq(translated_text_frame_seq);
             }
 
             LOG_D("Sent[%u]: %d bytes", count, ret);
@@ -387,6 +506,56 @@ int tcp_send_data(const char *data, int len)
     }
 
     return send(current_sock, data, len, 0);
+}
+
+void tcp_set_translated_text(const char *text, int len)
+{
+    int copy_len;
+    const char *start;
+
+    if (text == RT_NULL || len <= 0)
+        return;
+
+    start = text;
+
+    if (len > 4 &&
+        (start[0] == 'S' || start[0] == 's') &&
+        (start[1] == 'A' || start[1] == 'a') &&
+        (start[2] == 'Y' || start[2] == 'y') &&
+        start[3] == ':')
+    {
+        start += 4;
+        len -= 4;
+    }
+
+    while (len > 0 && (*start == ' ' || *start == '\t'))
+    {
+        start++;
+        len--;
+    }
+
+    while (len > 0 && (start[len - 1] == '\r' || start[len - 1] == '\n'))
+    {
+        len--;
+    }
+
+    if (len <= 0)
+        return;
+
+    copy_len = len;
+    if (copy_len > (int)sizeof(translated_text_buf) - 1)
+        copy_len = sizeof(translated_text_buf) - 1;
+
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        rt_memcpy(translated_text_buf, start, copy_len);
+        translated_text_buf[copy_len] = '\0';
+        translated_text_seq++;
+        if (translated_text_seq == 0)
+            translated_text_seq = 1;
+        translated_text_pending = RT_TRUE;
+        rt_hw_interrupt_enable(level);
+    }
 }
 
 /* 导出MSH命令 */

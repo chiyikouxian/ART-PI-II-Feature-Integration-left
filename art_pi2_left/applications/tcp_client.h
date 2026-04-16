@@ -38,5 +38,6 @@ int tcp_client_start(int argc, char **argv);
 int tcp_client_stop(void);
 void tcp_set_recv_callback(tcp_recv_callback_t callback);
 int tcp_send_data(const char *data, int len);
+void tcp_set_translated_text(const char *text, int len);
 
 #endif /* __TCP_CLIENT_H */
